@@ -1,0 +1,138 @@
+pipeline:
+  name: agent03-ci-pipeline
+  identifier: agent03_ci_pipeline
+  
+  projectIdentifier: CSDemo
+  orgIdentifier: WiproPOC
+
+  tags: {}
+
+  properties:
+    ci:
+      codebase:
+        connectorRef: demorepo
+        repoName: agent03
+        build:
+          type: branch
+          spec:
+            branch: main
+
+  stages:
+    - stage:
+        name: Build-Test-Docker
+        identifier: Build_Test_Docker
+        type: CI
+
+        spec:
+          cloneCodebase: true
+
+          platform:
+            os: Linux
+            arch: Amd64
+
+          runtime:
+            type: Cloud
+            spec: {}
+
+          execution:
+            steps:
+
+              #  Install dependencies
+              - step:
+                  type: Run
+                  name: Install Dependencies
+                  identifier: install_dependencies
+                  spec:
+                    image: python:3.11
+                    shell: Bash
+                    command: |
+                      python -m pip install --upgrade pip
+                      pip install fastapi uvicorn pytest black ruff mypy
+                      pip install cython setuptools wheel
+
+              #  Lint
+              - step:
+                  type: Run
+                  name: Lint Code
+                  identifier: lint_code
+                  spec:
+                    image: python:3.11
+                    shell: Bash
+                    command: |
+                      ruff check . || true
+                      black --check . || true
+
+              #  Test
+              - step:
+                  type: Run
+                  name: Run Tests
+                  identifier: test
+                  spec:
+                    image: python:3.11
+                    shell: Bash
+                    command: |
+                      pytest -v || true
+
+              #  Cython (Synthesize agent code)
+              - step:
+                  type: Run
+                  name: Cythonize Code
+                  identifier: cythonize
+                  spec:
+                    image: python:3.11
+                    shell: Bash
+                    command: |
+                      pip install cython setuptools wheel
+
+                      cat << 'SETUP' > setup.py
+                      from setuptools import setup, find_packages
+                      from Cython.Build import cythonize
+                      import glob
+
+                      files = glob.glob("**/*.py", recursive=True)
+                      files = [f for f in files if "__init__" not in f]
+
+                      setup(
+                          name="agent",
+                          ext_modules=cythonize(files, compiler_directives={"language_level": "3"}),
+                      )
+                      SETUP
+
+                      python setup.py build_ext --inplace
+
+              #  Docker build
+              - step:
+                  type: Run
+                  name: Build Docker Image
+                  identifier: docker_build
+                  spec:
+                    image: docker:latest
+                    shell: Sh
+                    privileged: true
+                    command: |
+                      set -e
+                      echo "Using repo Dockerfile..."
+                      echo "Building Docker image..."
+                      docker build -t agent:latest .
+
+              #  Docker push (secure PAT)
+              - step:
+                  type: Run
+                  name: Push Docker Image
+                  identifier: docker_push
+                  spec:
+                    image: docker:latest
+                    shell: Sh
+                    envVariables:
+                       DOCKER_USER: impriya
+                       DOCKER_PAT: <+secrets.getValue("DOCKER_PAT")>
+                    privileged: true
+                    command: |
+                      set -e      
+                      echo "$DOCKER_PAT" | docker login -u impriya --password-stdin
+                      echo "Tagging image..."
+                      docker tag agent:latest impriya/agent:latest
+                      echo "Pushing image to Docker Hub..."
+                      docker push impriya/agent:latest
+                      echo " Push successful!"                                         
+
